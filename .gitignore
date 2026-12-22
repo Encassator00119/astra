@@ -1,0 +1,13 @@
+# Python
+venv/
+__pycache__/
+*.pyc
+
+# Модели (большие, скачиваются отдельно)
+whisper-small/
+silero/
+voices/
+
+# Локальные файлы
+pet.lock
+speaker.txt
