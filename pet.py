@@ -31,6 +31,24 @@ def bedtime(text):
     return len(words) == 1 and any(SequenceMatcher(None, words[0], w).ratio() >= 0.8 for w in ("спать", "спи", "засыпай", "поспи"))
 
 
+BORED = ["Скучно... Может, поиграем?", "Мрр. Я тут, если что.", "*зевает* Ты там чем занят?",
+         "Хм, а что если вздремнуть?", "Эй, не забывай пить воду.", "Ты давно не делал перерыв, между прочим.",
+         "Я тут подумала... нет, забыла.", "*потягивается*"]
+GRABBED = ["Эй! Куда несёшь?", "Ай, лапы!", "Мя-а-у! Аккуратнее!", "Полетели?"]
+DROPPED = ["Ну вот. Спасибо, что не уронил.", "Фух. Тут тоже ничего.", "Ладно, тут посижу.", "Хм, новое место."]
+
+
+def greeting():
+    hour = time.localtime().tm_hour
+    if 5 <= hour < 12:
+        return random.choice(["Доброе утро!", "Утречко... *зевает*"])
+    if 12 <= hour < 18:
+        return random.choice(["Привет!", "О, ты тут. Привет!"])
+    if 18 <= hour < 23:
+        return random.choice(["Добрый вечер!", "Вечер, мрр."])
+    return random.choice(["Ты чего не спишь?", "Ночь же... Ну привет."])
+
+
 class Worker(threading.Thread):
     """Вся долгая работа идёт здесь, чтобы персонаж не замирал."""
     def __init__(self, sig, voice=None):
@@ -89,7 +107,7 @@ class Worker(threading.Thread):
             except (SystemExit, Exception) as e:
                 self.fail(f"{e} Нажми на меня, попробую ещё раз.")
                 self.jobs.get()
-        self.sig.say.emit("Привет! Скажи «Табакошка», и я послушаю." if self.hands_free else "Привет! Нажми на меня и говори.")
+        self.sig.say.emit(greeting() + (" Позови «Табакошка», если что." if self.hands_free else " Нажми на меня, если что."))
         self.sig.state.emit("idle")
         self.rest()
         while True:
@@ -291,6 +309,7 @@ class Pet(QWidget):
         self.state, self.since, self.t0, self.press = "think", now, now, None
         self.last, self.rest, self.target, self.flip = now, now + 4, None, False
         self.scale, self.small, self.hidden = BIG, False, False
+        self.chat_at = now + random.uniform(240, 600)   # когда сама что-нибудь скажет от скуки
         self.screen_at = QApplication.primaryScreen().geometry().topLeft()
         self.area = QRect(QApplication.primaryScreen().availableGeometry())
         self.fx = float(self.area.right() - 300)     # середина персонажа по горизонтали
@@ -359,6 +378,10 @@ class Pet(QWidget):
                 self.bubble.hide()
             if age > 180:
                 self.set_state("sleep")
+            elif now > self.chat_at and not self.small and not self.hidden and self.worker.listener is not None:
+                self.on_say(random.choice(BORED))
+                self.set_state("idle")         # сказала - снова отсчёт до сна
+                self.chat_at = now + random.uniform(240, 600)
         if self.hidden:
             return
         goal = SMALL if self.small else BIG
@@ -437,6 +460,8 @@ class Pet(QWidget):
             start, pos, moved = self.press
             delta = e.globalPosition().toPoint() - start
             if moved or delta.manhattanLength() > 6:
+                if not moved and not self.busy() and not self.worker.asleep:
+                    self.on_say(random.choice(GRABBED))
                 self.press = (start, pos, True)
                 self.move(pos + delta)
                 self.fx = self.x() + self.width() / 2
@@ -448,6 +473,9 @@ class Pet(QWidget):
             moved, self.press = self.press[2], None
             if not moved:
                 self.clicked()
+            elif not self.busy() and not self.worker.asleep:
+                self.on_say(random.choice(DROPPED))
+                self.set_state("idle")
 
     def contextMenuEvent(self, e):
         menu = QMenu(self)
