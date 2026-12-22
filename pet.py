@@ -141,6 +141,8 @@ class Worker(threading.Thread):
 
     def handle(self, kind, text):
         audio = text
+        if kind in ("hands_free", "reset", "speaker", "sleep", "text"):
+            self.keep_talking = False
         if kind == "hands_free":
             self.hands_free = text
             self.setting.write_text("on" if text else "off")
@@ -207,6 +209,7 @@ class Worker(threading.Thread):
                 self.expect("Мяу? Слушаю.")
                 return
             if not text.strip():
+                self.sig.state.emit("idle")        # шум без слов - разговор окончен
                 return
         if kind == "command":
             self.sig.state.emit("think")
@@ -481,11 +484,19 @@ class Pet(QWidget):
             self.place()
             self.worker.answered.set()
 
+    def following(self):
+        """Ждёт продолжение разговора без имени: это не занятость, её можно настраивать и перебить."""
+        return self.worker.listener is not None and self.worker.listener.mode == "followup"
+
     def busy(self):
-        return self.state in ("listen", "think", "talk", "ask")
+        return self.state in ("listen", "think", "talk", "ask") and not self.following()
 
     def clicked(self):
-        if self.state == "listen":
+        if self.following():
+            self.worker.listener.set_mode("deaf")
+            self.set_state("listen")
+            self.worker.jobs.put(("open", ""))     # нажали во время продолжения - слушаю вопрос
+        elif self.state == "listen":
             self.worker.listener.finish()
         elif self.worker.asleep:
             self.worker.jobs.put(("wake", ""))
