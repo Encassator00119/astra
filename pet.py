@@ -56,6 +56,7 @@ class Worker(threading.Thread):
         self.sig, self.voice, self.jobs = sig, voice, queue.Queue()
         self.answered, self.listener, self.waiting = threading.Event(), None, False
         self.asleep = False
+        self.keep_talking = False
         self.setting = astra.HOME / "listen.txt"
         self.hands_free = not self.setting.exists() or self.setting.read_text().strip() != "off"
         self.allowed, self.history = False, []
@@ -127,7 +128,12 @@ class Worker(threading.Thread):
                 self.fail(str(e))
             if not self.waiting and self.listener.mode == "deaf":
                 time.sleep(0.4)            # не принять за вопрос хвост своего голоса
-                self.rest()
+                if self.keep_talking and self.hands_free and not self.asleep:
+                    self.sig.state.emit("listen")
+                    self.listener.set_mode("followup")
+                else:
+                    self.rest()
+            self.keep_talking = False
 
     def fail(self, text):
         self.sig.state.emit("confused")
@@ -168,19 +174,43 @@ class Worker(threading.Thread):
         if kind == "open":
             self.expect("Слушаю.")
             return
+        if kind == "followup_end":
+            self.sig.state.emit("idle")        # разговор закончился, снова ждём имя
+            return
+        maybe_not_me = False
         if kind == "name":
-            text = listen.after_name(self.voice.recognize(audio[:5 * listen.RATE], fast=True))
+            short = len(audio) <= 8 * listen.RATE      # короткую фразу распознаём один раз, сразу целиком
+            heard = self.voice.recognize(audio if short else audio[:5 * listen.RATE], fast=True)
+            text = listen.after_name(heard)
             if text is None:
+                done = astra.quick_action(heard, strict=True) if heard else None   # команда без имени
+                if done:
+                    self.listener.set_mode("deaf")
+                    self.sig.say.emit(f"Ты: {heard}\n{done}")
+                    self.sig.state.emit("happy")
                 return
             self.listener.set_mode("deaf")
             self.sig.state.emit("think")
-            if len(audio) > 5 * listen.RATE:
+            astra.warm_up()
+            if not short:
                 text = listen.after_name(self.voice.recognize(audio)) or text
             if not text:
                 self.expect("Мяу? Слушаю.")
                 return
+        if kind == "followup":
+            self.sig.state.emit("think")
+            heard = self.voice.recognize(audio, fast=True)
+            text = listen.after_name(heard)
+            if text is None:
+                text, maybe_not_me = heard, True
+            elif not text:
+                self.expect("Мяу? Слушаю.")
+                return
+            if not text.strip():
+                return
         if kind == "command":
             self.sig.state.emit("think")
+            astra.warm_up()
             text = self.voice.recognize(audio)
             text = listen.after_name(text) or text
             if not text:
@@ -191,16 +221,24 @@ class Worker(threading.Thread):
             self.fall_asleep()
             return
         self.sig.state.emit("think")
-        self.sig.say.emit(f"Ты: {text}")
+        if not maybe_not_me:
+            self.sig.say.emit(f"Ты: {text}")
         self.history.append({"role": "user", "content": text})
         astra.trim(self.history)
         start = len(self.history)
-        answer = astra.think(self.history, self.ask) or "Не знаю, что сказать."
+        answer = astra.think(self.history, self.ask, maybe_not_me=maybe_not_me)
+        if answer is None:                     # говорили не с ней
+            self.sig.state.emit("idle")
+            return
+        answer = answer or "Не знаю, что сказать."
+        if maybe_not_me:
+            self.sig.say.emit(f"Ты: {text}")
         self.sig.say.emit(answer)
         self.sig.state.emit("talk")
         self.voice.say(answer)
         done = [m["content"] for m in self.history[start:] if m["role"] == "tool"]
         self.sig.state.emit("happy" if done and all(d.startswith("Код выхода: 0") for d in done) else "idle")
+        self.keep_talking = True               # ещё немного слушать без имени
 
 
 class Bubble(QWidget):
@@ -349,6 +387,10 @@ class Pet(QWidget):
                 if s["full"] != self.hidden:
                     self.hidden = s["full"]
                     self.setVisible(not self.hidden)
+                    if not self.worker.asleep and self.worker.listener is not None:
+                        # игра на весь экран: отдать видеопамять игре; вышли из игры - загрузить модель заранее
+                        astra.KEEP_ALIVE = "1m" if self.hidden else -1   # в игре после ответа держать недолго
+                        astra.warm_up(keep=0 if self.hidden else None)
                     if self.hidden and self.state != "ask":
                         self.bubble.hide()
 

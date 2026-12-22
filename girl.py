@@ -149,6 +149,82 @@ def ear(p, x, y, tilt, far):
     p.restore()
 
 
+PUFF = 5.4              # сколько длится одна затяжка, секунд
+EVERY = 12.5            # в среднем раз во столько секунд (10-15)
+REST = ((186, 212), (184, 250))
+AT_MOUTH = ((208, 192), (176, 128))
+AWAY = ((216, 202), (214, 162))
+TO_FILTER, TO_EMBER = (-12.4, -1.7), (15.9, 4.5)    # где сигарета относительно кисти
+
+
+def puff_time(t):
+    """Сколько секунд идёт текущая затяжка или None. Затяжки раз в 10-15 секунд."""
+    n = math.floor(t / EVERY)
+    start = n * EVERY + (math.sin(n * 12.9898 + 1) * 43758.5453 % 1) * 2.5
+    u = t - start
+    return u if 0 <= u < PUFF else None
+
+
+def smooth(a, b, x):
+    x = min(1, max(0, (x - a) / (b - a)))
+    return x * x * (3 - 2 * x)
+
+
+def mix(p, q, k):
+    return tuple((a + (b - a) * k for a, b in zip(p, q)))
+
+
+def puff_arm(u):
+    """Правая рука во время затяжки и где сигарета: (локоть, кисть), в руке ли сигарета."""
+    if u < 0.7:                                          # поднять руку ко рту
+        k, a, b = smooth(0, 0.7, u), REST, AT_MOUTH
+    elif u < 1.7:                                        # затянуться
+        k, a, b = 1, AT_MOUTH, AT_MOUTH
+    elif u < 2.4:                                        # вынуть сигарету
+        k, a, b = smooth(1.7, 2.4, u), AT_MOUTH, AWAY
+    elif u < 3.9:                                        # выдохнуть дым
+        k, a, b = 1, AWAY, AWAY
+    elif u < 4.6:                                        # вернуть сигарету в рот
+        k, a, b = smooth(3.9, 4.6, u), AWAY, AT_MOUTH
+    else:                                                # опустить руку
+        k, a, b = smooth(4.6, PUFF, u), AT_MOUTH, REST
+    pose = (mix(a[0], b[0], k), mix(a[1], b[1], k))
+    return pose, 1.7 <= u < 4.6
+
+
+def ember(p, x, y, glow, big=1.0):
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(255, 120, 40, int(min(255, 50 + 70 * glow))))
+    p.drawEllipse(P(x, y), 5.5 * big, 5.5 * big)
+    p.setBrush(QColor(255, int(min(255, 90 + 70 * glow)), 40))
+    p.drawEllipse(P(x, y), 2.8 * big, 2.8 * big)
+
+
+def cigarette(p, a, b, scale=1.0):
+    for c, wd in ((C["line"], 6 * scale), (C["white"], 3.6 * scale)):
+        p.setPen(QPen(c, wd, Qt.SolidLine, Qt.FlatCap))
+        p.drawLine(P(*a), P(*b))
+    p.setPen(QPen(QColor("#d99a55"), 3.6 * scale, Qt.SolidLine, Qt.FlatCap))
+    p.drawLine(P(*a), P(*mix(a, b, 0.28)))
+
+
+def cloud(p, u, mouth):
+    """Клуб дыма изо рта: клубки рождаются во время выдоха и уплывают вверх и вправо."""
+    for i in range(11):
+        born = 2.45 + i * 0.11
+        age = u - born
+        if age < 0 or age > 2.6:
+            continue
+        life = age / 2.6
+        x = mouth[0] + 6 + age * 32 + math.sin(i * 2.1 + age * 2) * 5
+        y = mouth[1] - age * 14 - age * age * 6 + math.sin(i * 1.3) * 3
+        r = 4 + age * 10 + (i % 3) * 2
+        alpha = int(205 * (1 - life) * min(1, age * 8))
+        p.setBrush(QColor(236, 240, 241, alpha))
+        p.setPen(pen(QColor(150, 160, 165, int(alpha * 0.5)), 1.2))
+        p.drawEllipse(P(x, y), r, r * 0.82)
+
+
 def draw(p, state, t, pose="stand", flip=False):
     """state: idle listen think talk happy confused ask sleep; pose: stand walk sit."""
     p.save()
@@ -226,6 +302,10 @@ def draw(p, state, t, pose="stand", flip=False):
         "ask": (rest[0], [(200, 208), (219, 176 + w / 2)]),
         "talk": (rest[0], [(198, 210), (214, 182 + w)]),
     }.get(state, rest)
+    u = puff_time(t) if state == "idle" else None       # затяжка
+    in_hand = False
+    if u is not None:
+        right, in_hand = puff_arm(u)
 
     # шея и футболка
     shape(p, (142, 126), (143, 146, 139, 160), (163, 160), (159, 146, 160, 126), fill=C["skin2"], width=2)
@@ -247,7 +327,7 @@ def draw(p, state, t, pose="stand", flip=False):
     p.setPen(pen(C["shirt2"], 1.8))
     for a in [((124, 214), (131, 222, 141, 224)), ((122, 226), (128, 234, 136, 236)), ((116, 256), (150, 266, 184, 256))]:
         p.drawPath(trace(a[0], [a[1]], False))
-    front = state in ("think", "listen")
+    front = state in ("think", "listen") or u is not None
     arm(p, -1, *left)
     if not front:
         arm(p, 1, *right)
@@ -262,6 +342,8 @@ def draw(p, state, t, pose="stand", flip=False):
           (114, 124, 107, 110, 107, 74), fill=C["skin"], width=1.7)
     blink = (t % 4.6) < 0.13
     opened = {"sleep": 0, "listen": 0.95, "confused": 0.95, "talk": 0.8, "ask": 0.85}.get(state, 0.66)
+    if u is not None and 0.8 < u < 3.9:
+        opened = 0.38                                    # прищурилась от удовольствия
     look = {"think": (2, -3), "listen": (2, 0)}.get(state, (s(t * 0.5) * 1.6, 0))
     for x, wd, side in ((133, 14, -1), (174, 11.5, 1)):
         eye(p, x, 99, wd, state, 0 if blink else opened, look, side)
@@ -288,6 +370,9 @@ def draw(p, state, t, pose="stand", flip=False):
         shape(p, (147, 122), (157, 124, 167, 121), (165, 134, 157, 134), (149, 133, 147, 122), fill=C["mouth"], width=2)
     elif state == "sleep":
         p.drawEllipse(P(157, 127), 2.8, 2.2 + breath * 0.6)
+    elif u is not None and 2.4 <= u < 3.9:              # выдыхает: рот «о»
+        p.setBrush(C["mouth"])
+        p.drawEllipse(P(157, 127), 3.4, 3.2 + 0.8 * s(u * 9))
     elif state == "confused":
         shape(p, (150, 128), (154, 123, 157, 127), (161, 131, 165, 126), close=False, width=2.1)
     else:
@@ -315,20 +400,13 @@ def draw(p, state, t, pose="stand", flip=False):
     p.setBrush(QColor(255, 255, 255, 190))
     p.drawPath(trace((117, 60), [(126, 49, 141, 47), (138, 52, 137, 57), (133, 53, 131, 60), (127, 56, 124, 64), (121, 60, 117, 60)], True))
     p.drawPath(trace((150, 46), [(166, 45, 179, 54), (175, 56, 173, 61), (169, 54, 165, 58), (160, 51, 156, 56), (154, 50, 150, 46)], True))
-    if state in ("idle", "think", "listen", "ask"):      # сигарета, огонёк и дым
-        for c, wd in ((C["line"], 6), (C["white"], 3.6)):
-            p.setPen(QPen(c, wd, Qt.SolidLine, Qt.FlatCap))
-            p.drawLine(P(162, 126.5), P(187, 132))
-        p.setPen(QPen(QColor("#d99a55"), 3.6, Qt.SolidLine, Qt.FlatCap))
-        p.drawLine(P(163, 126.7), P(170, 128.3))
+    if state in ("idle", "think", "listen", "ask") and not in_hand:   # сигарета, огонёк и дым
+        cigarette(p, (162, 126.5), (187, 132))
         glow = 0.5 + 0.5 * s(t * 1.7)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(255, 120, 40, int(50 + 70 * glow)))
-        p.drawEllipse(P(187, 132), 5.5, 5.5)
-        p.setBrush(QColor(255, int(90 + 70 * glow), 40))
-        p.drawEllipse(P(187, 132), 2.8, 2.8)
+        inhale = smooth(0.6, 1.0, u) * (1 - smooth(1.5, 1.8, u)) if u is not None else 0
+        ember(p, 187, 132, glow + 1.6 * inhale, 1 + 0.35 * inhale)   # затяжка: огонёк разгорается
         p.setBrush(Qt.NoBrush)
-        for i in range(3):
+        for i in range(3 if u is None else 0):
             q = (t * 0.28 + i / 3) % 1
             x, y = 189 + s(t * 1.3 + i * 2) * 4 * q, 127 - 62 * q
             p.setPen(pen(QColor(245, 248, 248, int(190 * (1 - q) * min(1, q * 6))), 2 + 4 * q))
@@ -338,6 +416,14 @@ def draw(p, state, t, pose="stand", flip=False):
     p.restore()
     if front:
         arm(p, 1, *right)
+    if in_hand:
+        hand = right[1]
+        tip = (hand[0] + TO_EMBER[0], hand[1] + TO_EMBER[1])
+        cigarette(p, (hand[0] + TO_FILTER[0], hand[1] + TO_FILTER[1]), tip, 1.13)
+        ember(p, *tip, 0.5 + 0.5 * s(t * 1.7))
+    if u is not None and u > 2.4:
+        mouth = (150 + 1.13 * (157 - 150), 146 + 1.13 * (127 - 144))
+        cloud(p, u, mouth)
     p.restore()
 
     # значки

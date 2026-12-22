@@ -8,9 +8,10 @@ RATE = 16000
 BLOCK = 4096                               # 0,26 секунды
 STEP = BLOCK / RATE
 NAME = "табакошка"
-PAUSE = {"name": 0.75, "command": 1.25}    # сколько тишины считать концом фразы
-LONGEST = {"name": 14, "command": 40}      # предел длины фразы
+PAUSE = {"name": 0.75, "command": 1.25, "followup": 1.0}   # сколько тишины считать концом фразы
+LONGEST = {"name": 14, "command": 40, "followup": 30}      # предел длины фразы
 PATIENCE = 8                               # сколько ждать вопроса после имени
+FOLLOWUP = 10                              # сколько после ответа слушать продолжение без имени
 
 
 def after_name(text):
@@ -46,7 +47,8 @@ def microphone():
 
 
 class Listener(threading.Thread):
-    """mode: off - микрофон закрыт, deaf - не слушаем (говорит сама), name - ждём имя, command - ждём вопрос."""
+    """mode: off - микрофон закрыт, deaf - не слушаем (говорит сама), name - ждём имя, command - ждём вопрос,
+    followup - после ответа ждём продолжение разговора без имени."""
     def __init__(self, heard, source=microphone):
         super().__init__(daemon=True)
         from faster_whisper.vad import get_vad_model
@@ -99,11 +101,14 @@ class Listener(threading.Thread):
                 elif mode == "command" and (waited > PATIENCE or self.hurry):
                     self.mode = "deaf"
                     self.heard("timeout", None)
+                elif mode == "followup" and waited > FOLLOWUP:
+                    self.mode = "deaf"
+                    self.heard("followup_end", None)
                 continue
             phrase.append(block)
             quiet = 0.0 if talking else quiet + STEP
             if quiet >= PAUSE[mode] or len(phrase) * STEP >= LONGEST[mode] or (self.hurry and mode == "command"):
                 audio, phrase = np.concatenate(phrase), None
-                if mode == "command":
+                if mode in ("command", "followup"):
                     self.mode = "deaf"
                 self.heard(mode, audio)
